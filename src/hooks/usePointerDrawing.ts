@@ -1,11 +1,21 @@
 import { useCallback, useRef } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
+import {
+  getBlockPoseOnRamp,
+  getPendulumBobPosition,
+  getRampGeometry,
+  PENDULUM_PX_PER_M,
+  projectPointOntoRamp,
+} from '../physics/rampGeometry';
 import { recognizeSmartStroke } from '../recognition/gestureRecognizer';
 import type {
+  BoardImage,
+  PendulumEntity,
   PenSettings,
   PenThickness,
   PhysicsEntity,
   Point,
+  RampEntity,
   SimulationParams,
   Stroke,
   ToastMessage,
@@ -37,6 +47,37 @@ function distToSegment(
   return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
 
+function pointInTriangle(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number
+): boolean {
+  const v0x = cx - ax;
+  const v0y = cy - ay;
+  const v1x = bx - ax;
+  const v1y = by - ay;
+  const v2x = px - ax;
+  const v2y = py - ay;
+
+  const dot00 = v0x * v0x + v0y * v0y;
+  const dot01 = v0x * v1x + v0y * v1y;
+  const dot02 = v0x * v2x + v0y * v2y;
+  const dot11 = v1x * v1x + v1y * v1y;
+  const dot12 = v1x * v2x + v1y * v2y;
+
+  const denom = dot00 * dot11 - dot01 * dot01;
+  if (Math.abs(denom) < 1e-6) return false;
+  const inv = 1 / denom;
+  const u = (dot11 * dot02 - dot01 * dot12) * inv;
+  const v = (dot00 * dot12 - dot01 * dot02) * inv;
+  return u >= -0.05 && v >= -0.05 && u + v <= 1.08;
+}
+
 function hitsStroke(stroke: Stroke, x: number, y: number, radius: number): boolean {
   const pts = stroke.points;
   for (let i = 0; i < pts.length; i++) {
@@ -66,6 +107,31 @@ function hitsEntity(entity: PhysicsEntity, x: number, y: number, pad = 16): bool
       Math.abs(y - entity.y) <= entity.height / 2 + pad + 10
     );
   }
+  if (entity.type === 'ramp-block') {
+    return Math.hypot(x - entity.x, y - entity.y) <= Math.max(entity.width, entity.height) / 2 + pad;
+  }
+  if (entity.type === 'ramp') {
+    const geom = getRampGeometry(entity);
+    return (
+      pointInTriangle(
+        x,
+        y,
+        geom.rightAngle.x,
+        geom.rightAngle.y,
+        geom.top.x,
+        geom.top.y,
+        geom.bottom.x,
+        geom.bottom.y
+      ) || distToSegment(x, y, geom.top.x, geom.top.y, geom.bottom.x, geom.bottom.y) <= pad
+    );
+  }
+  if (entity.type === 'pendulum') {
+    const inBob = Math.hypot(x - entity.bobX, y - entity.bobY) <= entity.bobRadius + pad;
+    const inPivot = Math.hypot(x - entity.pivotX, y - entity.pivotY) <= 24;
+    const onRod =
+      distToSegment(x, y, entity.pivotX, entity.pivotY, entity.bobX, entity.bobY) <= 14;
+    return inBob || inPivot || onRod;
+  }
   const inChassis =
     Math.abs(x - entity.x) <= entity.width / 2 + pad &&
     Math.abs(y - entity.y) <= entity.height / 2 + pad + 12;
@@ -76,21 +142,42 @@ function hitsEntity(entity: PhysicsEntity, x: number, y: number, pad = 16): bool
 }
 
 function findTopEntityAt(entities: PhysicsEntity[], wx: number, wy: number): PhysicsEntity | null {
-  // Prefer solid foreground objects (vehicles & boats) over background water zones.
+  const foregroundTypes = new Set<PhysicsEntity['type']>([
+    'vehicle',
+    'boat',
+    'ramp-block',
+    'pendulum',
+  ]);
   for (let i = entities.length - 1; i >= 0; i--) {
-    if (entities[i].type !== 'water' && hitsEntity(entities[i], wx, wy, 12)) {
+    if (foregroundTypes.has(entities[i].type) && hitsEntity(entities[i], wx, wy, 12)) {
       return entities[i];
     }
   }
   for (let i = entities.length - 1; i >= 0; i--) {
-    if (entities[i].type === 'water' && hitsEntity(entities[i], wx, wy, 12)) {
+    if (!foregroundTypes.has(entities[i].type) && hitsEntity(entities[i], wx, wy, 12)) {
       return entities[i];
     }
   }
   return null;
 }
 
-function translateEntity(entity: PhysicsEntity, dx: number, dy: number): void {
+function findTopImageAt(images: BoardImage[], wx: number, wy: number): BoardImage | null {
+  for (let i = images.length - 1; i >= 0; i--) {
+    const img = images[i];
+    if (wx >= img.x && wx <= img.x + img.width && wy >= img.y && wy <= img.y + img.height) {
+      return img;
+    }
+  }
+  return null;
+}
+
+function translateEntity(
+  entity: PhysicsEntity,
+  dx: number,
+  dy: number,
+  allEntities: PhysicsEntity[],
+  onAlsoMove?: (other: PhysicsEntity, ox: number, oy: number) => void
+): void {
   if (entity.type === 'water') {
     entity.x += dx;
     entity.y += dy;
@@ -102,6 +189,48 @@ function translateEntity(entity: PhysicsEntity, dx: number, dy: number): void {
     entity.initialX += dx;
     entity.initialY += dy;
     entity.buoyancyCenterX += dx;
+    return;
+  }
+  if (entity.type === 'ramp') {
+    entity.x += dx;
+    entity.y += dy;
+    for (const other of allEntities) {
+      if (other.type === 'ramp-block' && other.rampId === entity.id) {
+        other.x += dx;
+        other.y += dy;
+        other.initialX += dx;
+        other.initialY += dy;
+        onAlsoMove?.(other, dx, dy);
+      }
+    }
+    return;
+  }
+  if (entity.type === 'ramp-block') {
+    entity.x += dx;
+    entity.y += dy;
+    entity.initialX = entity.x;
+    entity.initialY = entity.y;
+    const ramp = allEntities.find((e): e is RampEntity => e.type === 'ramp' && e.id === entity.rampId);
+    if (ramp) {
+      const proj = projectPointOntoRamp(ramp, entity.x, entity.y);
+      if (proj.withinSpan && Math.abs(proj.signedNormalDist) <= 75) {
+        const pose = getBlockPoseOnRamp(ramp, proj.distanceAlong, entity.width, entity.height);
+        entity.x = pose.x;
+        entity.y = pose.y;
+        entity.angle = pose.angle;
+        entity.initialX = pose.x;
+        entity.initialY = pose.y;
+        entity.initialAngle = pose.angle;
+        entity.initialDistanceAlongRamp = pose.distanceFromTop;
+      }
+    }
+    return;
+  }
+  if (entity.type === 'pendulum') {
+    entity.pivotX += dx;
+    entity.pivotY += dy;
+    entity.bobX += dx;
+    entity.bobY += dy;
     return;
   }
   entity.x += dx;
@@ -116,19 +245,34 @@ function translateEntity(entity: PhysicsEntity, dx: number, dy: number): void {
   entity.wheels[1].y += dy;
 }
 
+type DragMode =
+  | { kind: 'entity'; entity: PhysicsEntity }
+  | { kind: 'pendulum-bob'; entity: PendulumEntity }
+  | { kind: 'image-move'; image: BoardImage }
+  | {
+      kind: 'image-resize';
+      image: BoardImage;
+      startWorldX: number;
+      startWidth: number;
+    };
+
 export interface UsePointerDrawingArgs {
   tool: ToolType;
   penSettings: PenSettings;
   strokesRef: React.MutableRefObject<Stroke[]>;
   activeStrokeRef: React.MutableRefObject<Stroke | null>;
   entitiesRef: React.MutableRefObject<PhysicsEntity[]>;
+  imagesRef: React.MutableRefObject<BoardImage[]>;
   cursorRef: React.MutableRefObject<Point | null>;
   canvasSizeRef: React.MutableRefObject<{ width: number; height: number }>;
   viewportRef: React.MutableRefObject<ViewportTransform>;
   paramsRef: React.MutableRefObject<SimulationParams>;
   isSpacePanningRef: React.MutableRefObject<boolean>;
   selectedEntityIdRef: React.MutableRefObject<string | null>;
+  selectedImageIdRef: React.MutableRefObject<string | null>;
   onSelectEntity: (id: string | null) => void;
+  onSelectImage: (id: string | null) => void;
+  onImageChanged: () => void;
   onDragEntity: (entity: PhysicsEntity, dx: number, dy: number) => void;
   onDragEntityEnd: (entity: PhysicsEntity) => void;
   onPanBy: (dxScreen: number, dyScreen: number) => void;
@@ -151,13 +295,17 @@ export function usePointerDrawing({
   strokesRef,
   activeStrokeRef,
   entitiesRef,
+  imagesRef,
   cursorRef,
   canvasSizeRef,
   viewportRef,
   paramsRef,
   isSpacePanningRef,
   selectedEntityIdRef,
+  selectedImageIdRef,
   onSelectEntity,
+  onSelectImage,
+  onImageChanged,
   onDragEntity,
   onDragEntityEnd,
   onPanBy,
@@ -176,7 +324,7 @@ export function usePointerDrawing({
   const isPinchingRef = useRef(false);
   const lastPinchRef = useRef<{ midX: number; midY: number; dist: number } | null>(null);
 
-  const draggingEntityRef = useRef<PhysicsEntity | null>(null);
+  const dragModeRef = useRef<DragMode | null>(null);
   const dragLastWorldRef = useRef<{ x: number; y: number } | null>(null);
   const dragSnapshotTakenRef = useRef(false);
   const dragMovedRef = useRef(false);
@@ -263,7 +411,7 @@ export function usePointerDrawing({
           isPinchingRef.current = true;
           activePointerIdRef.current = null;
           activeStrokeRef.current = null;
-          draggingEntityRef.current = null;
+          dragModeRef.current = null;
           dragLastWorldRef.current = null;
           dragSnapshotTakenRef.current = false;
           dragMovedRef.current = false;
@@ -300,14 +448,63 @@ export function usePointerDrawing({
       const worldPt = toWorldPoint(screenPt);
 
       if (tool === 'select') {
-        const hit = findTopEntityAt(entitiesRef.current, worldPt.x, worldPt.y);
-        onSelectEntity(hit ? hit.id : null);
-        if (hit) {
-          draggingEntityRef.current = hit;
+        // 1. Selected image resize handle check
+        if (selectedImageIdRef.current) {
+          const selImg = imagesRef.current.find((img) => img.id === selectedImageIdRef.current);
+          if (selImg) {
+            const handleDist = Math.hypot(
+              worldPt.x - (selImg.x + selImg.width),
+              worldPt.y - (selImg.y + selImg.height)
+            );
+            if (handleDist <= 18 / Math.max(0.4, viewportRef.current.zoom)) {
+              dragModeRef.current = {
+                kind: 'image-resize',
+                image: selImg,
+                startWorldX: worldPt.x,
+                startWidth: selImg.width,
+              };
+              dragLastWorldRef.current = { x: worldPt.x, y: worldPt.y };
+              dragSnapshotTakenRef.current = false;
+              dragMovedRef.current = false;
+              return;
+            }
+          }
+        }
+
+        // 2. Physics entity hit-test
+        const hitEntity = findTopEntityAt(entitiesRef.current, worldPt.x, worldPt.y);
+        if (hitEntity) {
+          onSelectImage(null);
+          onSelectEntity(hitEntity.id);
+          if (
+            hitEntity.type === 'pendulum' &&
+            Math.hypot(worldPt.x - hitEntity.bobX, worldPt.y - hitEntity.bobY) <=
+              hitEntity.bobRadius + 16
+          ) {
+            dragModeRef.current = { kind: 'pendulum-bob', entity: hitEntity };
+          } else {
+            dragModeRef.current = { kind: 'entity', entity: hitEntity };
+          }
           dragLastWorldRef.current = { x: worldPt.x, y: worldPt.y };
           dragSnapshotTakenRef.current = false;
           dragMovedRef.current = false;
+          return;
         }
+
+        // 3. Pasted/uploaded image hit-test
+        const hitImg = findTopImageAt(imagesRef.current, worldPt.x, worldPt.y);
+        if (hitImg) {
+          onSelectEntity(null);
+          onSelectImage(hitImg.id);
+          dragModeRef.current = { kind: 'image-move', image: hitImg };
+          dragLastWorldRef.current = { x: worldPt.x, y: worldPt.y };
+          dragSnapshotTakenRef.current = false;
+          dragMovedRef.current = false;
+          return;
+        }
+
+        onSelectEntity(null);
+        onSelectImage(null);
         return;
       }
 
@@ -339,12 +536,16 @@ export function usePointerDrawing({
       entitiesRef,
       eraseAt,
       getScreenPoint,
+      imagesRef,
       isSpacePanningRef,
       onSelectEntity,
+      onSelectImage,
       penSettings.color,
       penSettings.thickness,
+      selectedImageIdRef,
       toWorldPoint,
       tool,
+      viewportRef,
     ]
   );
 
@@ -394,9 +595,9 @@ export function usePointerDrawing({
       const worldPt = toWorldPoint(screenPt);
 
       if (tool === 'select') {
-        const entity = draggingEntityRef.current;
+        const drag = dragModeRef.current;
         const lastW = dragLastWorldRef.current;
-        if (!entity || !lastW) return;
+        if (!drag || !lastW) return;
 
         const dx = worldPt.x - lastW.x;
         const dy = worldPt.y - lastW.y;
@@ -407,8 +608,41 @@ export function usePointerDrawing({
           dragSnapshotTakenRef.current = true;
         }
         dragMovedRef.current = true;
-        translateEntity(entity, dx, dy);
-        onDragEntity(entity, dx, dy);
+
+        if (drag.kind === 'image-move') {
+          drag.image.x += dx;
+          drag.image.y += dy;
+          onImageChanged();
+        } else if (drag.kind === 'image-resize') {
+          const ratio = drag.image.naturalHeight / Math.max(1, drag.image.naturalWidth);
+          const nextW = Math.max(
+            80,
+            Math.min(1400, drag.startWidth + (worldPt.x - drag.startWorldX))
+          );
+          drag.image.width = nextW;
+          drag.image.height = Math.max(40, nextW * ratio);
+          onImageChanged();
+        } else if (drag.kind === 'pendulum-bob') {
+          const p = drag.entity;
+          const relX = worldPt.x - p.pivotX;
+          const relY = Math.max(20, worldPt.y - p.pivotY);
+          const angleDeg = Math.max(
+            -75,
+            Math.min(75, Math.round((Math.atan2(relX, relY) * 180) / Math.PI))
+          );
+          const pose = getPendulumBobPosition(p.pivotX, p.pivotY, p.lengthM, angleDeg);
+          p.initialAngleDeg = angleDeg;
+          p.bobX = pose.bobX;
+          p.bobY = pose.bobY;
+          p.angleRad = pose.angleRad;
+          p.tensionDirX = -Math.sin(pose.angleRad);
+          p.tensionDirY = -Math.cos(pose.angleRad);
+          onDragEntity(p, 0, 0);
+        } else {
+          translateEntity(drag.entity, dx, dy, entitiesRef.current, onDragEntity);
+          onDragEntity(drag.entity, dx, dy);
+        }
+
         dragLastWorldRef.current = { x: worldPt.x, y: worldPt.y };
         return;
       }
@@ -430,9 +664,11 @@ export function usePointerDrawing({
     [
       activeStrokeRef,
       cursorRef,
+      entitiesRef,
       eraseAt,
       getScreenPoint,
       onDragEntity,
+      onImageChanged,
       onPanBy,
       onPinchTransform,
       onPushUndoSnapshot,
@@ -472,14 +708,14 @@ export function usePointerDrawing({
       }
 
       if (tool === 'select') {
-        const dragged = draggingEntityRef.current;
+        const drag = dragModeRef.current;
         const moved = dragMovedRef.current;
-        draggingEntityRef.current = null;
+        dragModeRef.current = null;
         dragLastWorldRef.current = null;
         dragSnapshotTakenRef.current = false;
         dragMovedRef.current = false;
-        if (dragged && moved) {
-          onDragEntityEnd(dragged);
+        if (drag && moved && (drag.kind === 'entity' || drag.kind === 'pendulum-bob')) {
+          onDragEntityEnd(drag.entity);
         }
         return;
       }
@@ -531,6 +767,7 @@ export function usePointerDrawing({
         }
         entitiesRef.current.push(result.entity);
         onEntitiesChanged();
+        onSelectImage(null);
         onSelectEntity(result.entity.id);
         onToast(result.message, 'success');
       }
@@ -543,6 +780,7 @@ export function usePointerDrawing({
       onEntitiesChanged,
       onPushUndoSnapshot,
       onSelectEntity,
+      onSelectImage,
       onToast,
       paramsRef,
       strokesRef,
@@ -565,3 +803,5 @@ export function usePointerDrawing({
     handlePointerLeave,
   };
 }
+
+export { PENDULUM_PX_PER_M };

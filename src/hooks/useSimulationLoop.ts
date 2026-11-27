@@ -3,6 +3,7 @@ import { renderWhiteboard } from '../canvas/whiteboardRenderer';
 import type { PhysicsWorld } from '../physics/physicsWorld';
 import type {
   BackgroundMode,
+  BoardImage,
   PhysicsEntity,
   Point,
   SimulationParams,
@@ -15,6 +16,8 @@ import type {
 export interface UseSimulationLoopArgs {
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   physicsWorld: PhysicsWorld;
+  imagesRef: React.MutableRefObject<BoardImage[]>;
+  selectedImageIdRef: React.MutableRefObject<string | null>;
   strokesRef: React.MutableRefObject<Stroke[]>;
   activeStrokeRef: React.MutableRefObject<Stroke | null>;
   entitiesRef: React.MutableRefObject<PhysicsEntity[]>;
@@ -36,6 +39,8 @@ const FIXED_STEP_MS = 1000 / 60;
 export function useSimulationLoop({
   canvasRef,
   physicsWorld,
+  imagesRef,
+  selectedImageIdRef,
   strokesRef,
   activeStrokeRef,
   entitiesRef,
@@ -85,6 +90,8 @@ export function useSimulationLoop({
             dpr,
             width,
             height,
+            images: imagesRef.current,
+            selectedImageId: selectedImageIdRef.current,
             strokes: strokesRef.current,
             activeStroke: activeStrokeRef.current,
             entities: entitiesRef.current,
@@ -113,10 +120,12 @@ export function useSimulationLoop({
     canvasSizeRef,
     cursorRef,
     entitiesRef,
+    imagesRef,
     isPlaying,
     paramsRef,
     physicsWorld,
     selectedEntityIdRef,
+    selectedImageIdRef,
     showVectors,
     strokesRef,
     tool,

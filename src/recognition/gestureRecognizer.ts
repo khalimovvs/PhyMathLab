@@ -1,6 +1,15 @@
+import {
+  getBlockPoseOnRamp,
+  getPendulumBobPosition,
+  PENDULUM_PX_PER_M,
+  projectPointOntoRamp,
+} from '../physics/rampGeometry';
 import type {
   FloatingEntity,
+  PendulumEntity,
   PhysicsEntity,
+  RampBlockEntity,
+  RampEntity,
   SimulationParams,
   Stroke,
   VehicleEntity,
@@ -10,6 +19,9 @@ import type {
 import {
   analyzeBoxOrBoat,
   analyzeCircle,
+  analyzeLine,
+  analyzeSingleStrokePendulum,
+  analyzeTriangleWedge,
   analyzeWave,
   type BoxOrBoatAnalysis,
   type CircleAnalysis,
@@ -17,7 +29,7 @@ import {
 
 export type RecognitionResult =
   | {
-      kind: 'water' | 'boat' | 'vehicle';
+      kind: 'water' | 'boat' | 'vehicle' | 'ramp' | 'ramp-block' | 'pendulum';
       entity: PhysicsEntity;
       consumedPendingIds: string[];
       message: string;
@@ -156,6 +168,97 @@ function findVehicleMatch(
   return null;
 }
 
+function buildPendulumFromPoints(
+  pivotX: number,
+  pivotY: number,
+  bobX: number,
+  bobY: number,
+  bobRadius: number,
+  entities: PhysicsEntity[],
+  defaultParams: SimulationParams
+): PendulumEntity {
+  const dx = bobX - pivotX;
+  const dy = Math.max(20, bobY - pivotY);
+  const rawLenPx = Math.hypot(dx, dy);
+  const lengthM = clamp(Number((rawLenPx / PENDULUM_PX_PER_M).toFixed(2)), 0.5, 3.0);
+  const angleDeg = clamp(Math.round((Math.atan2(dx, dy) * 180) / Math.PI), -75, 75);
+  const pose = getPendulumBobPosition(pivotX, pivotY, lengthM, angleDeg);
+  const num = nextEntityNumber(entities, 'pendulum');
+
+  return {
+    id: makeId('pendulum'),
+    name: `Matematik mayatnik #${num}`,
+    type: 'pendulum',
+    pivotX,
+    pivotY,
+    lengthM,
+    initialAngleDeg: angleDeg,
+    mass: defaultParams.mass,
+    bobRadius: clamp(bobRadius, 12, 24),
+    bobX: pose.bobX,
+    bobY: pose.bobY,
+    angleRad: pose.angleRad,
+    vx: 0,
+    vy: 0,
+    fg: 0,
+    tension: 0,
+    tensionDirX: -Math.sin(pose.angleRad),
+    tensionDirY: -Math.cos(pose.angleRad),
+  };
+}
+
+function findTwoStrokePendulumMatch(
+  candidates: Stroke[],
+  entities: PhysicsEntity[],
+  defaultParams: SimulationParams
+): { pendulum: PendulumEntity; consumedIds: string[] } | null {
+  if (candidates.length < 2) return null;
+
+  const lines = candidates
+    .map((stroke) => ({ stroke, line: analyzeLine(stroke.points) }))
+    .filter((item) => item.line.isLine && item.line.angleFromVertDeg <= 72);
+
+  const circles = candidates
+    .map((stroke) => ({ stroke, circle: analyzeCircle(stroke.points) }))
+    .filter((item) => item.circle.isCircle);
+
+  if (lines.length === 0 || circles.length === 0) return null;
+
+  for (let li = lines.length - 1; li >= 0; li--) {
+    const lItem = lines[li];
+    const { start, end } = lItem.line;
+    const topPt = start.y <= end.y ? start : end;
+    const botPt = start.y <= end.y ? end : start;
+
+    for (let ci = circles.length - 1; ci >= 0; ci--) {
+      const cItem = circles[ci];
+      if (cItem.stroke.id === lItem.stroke.id) continue;
+
+      const distToBottom = Math.hypot(cItem.circle.cx - botPt.x, cItem.circle.cy - botPt.y);
+      if (
+        distToBottom <= Math.max(45, cItem.circle.radius * 2.5) &&
+        cItem.circle.cy > topPt.y + 30
+      ) {
+        const pendulum = buildPendulumFromPoints(
+          topPt.x,
+          topPt.y,
+          cItem.circle.cx,
+          cItem.circle.cy,
+          cItem.circle.radius,
+          entities,
+          defaultParams
+        );
+        return {
+          pendulum,
+          consumedIds: [lItem.stroke.id, cItem.stroke.id],
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
 /**
  * Evaluates a newly completed Smart Physics Pen stroke (together with recent
  * pending smart strokes) and promotes recognized shapes into physics entities.
@@ -169,7 +272,38 @@ export function recognizeSmartStroke(
 ): RecognitionResult {
   const allCandidates = [...pendingSmartStrokes, newStroke];
 
-  // 1. Check composite wheeled vehicle (chassis + 2 wheels underneath).
+  // 1. Single-stroke pendulum (line going down into a bob circle)
+  const singlePendulum = analyzeSingleStrokePendulum(newStroke.points);
+  if (singlePendulum.isPendulum) {
+    const pendulum = buildPendulumFromPoints(
+      singlePendulum.pivotX,
+      singlePendulum.pivotY,
+      singlePendulum.bobX,
+      singlePendulum.bobY,
+      singlePendulum.bobRadius,
+      entities,
+      defaultParams
+    );
+    return {
+      kind: 'pendulum',
+      entity: pendulum,
+      consumedPendingIds: [],
+      message: `${pendulum.name} yaratildi`,
+    };
+  }
+
+  // 2. Two-stroke pendulum (line + circle at bottom end)
+  const twoStrokePendulum = findTwoStrokePendulumMatch(allCandidates, entities, defaultParams);
+  if (twoStrokePendulum) {
+    return {
+      kind: 'pendulum',
+      entity: twoStrokePendulum.pendulum,
+      consumedPendingIds: twoStrokePendulum.consumedIds,
+      message: `${twoStrokePendulum.pendulum.name} yaratildi`,
+    };
+  }
+
+  // 3. Composite wheeled vehicle (chassis + 2 wheels underneath)
   const vehicleMatch = findVehicleMatch(allCandidates, entities, defaultParams);
   if (vehicleMatch) {
     return {
@@ -180,7 +314,7 @@ export function recognizeSmartStroke(
     };
   }
 
-  // 2. Check horizontal wavy line -> water zone.
+  // 4. Horizontal wavy line -> water zone
   const wave = analyzeWave(newStroke.points);
   if (wave.isWave) {
     const x = Math.max(worldBounds.minX, wave.bbox.minX - 10);
@@ -209,11 +343,112 @@ export function recognizeSmartStroke(
     };
   }
 
-  // 3. Check boat hull / box placed over or near an existing water zone.
+  // 5. Inclined plane ramp (right-triangle wedge OR slanted straight line)
+  const wedge = analyzeTriangleWedge(newStroke.points);
+  const line = analyzeLine(newStroke.points);
+  if (wedge.isWedge) {
+    const num = nextEntityNumber(entities, 'ramp');
+    const ramp: RampEntity = {
+      id: makeId('ramp'),
+      name: `Qiya tekislik #${num}`,
+      type: 'ramp',
+      x: wedge.x,
+      y: wedge.y,
+      length: wedge.length,
+      angleDeg: wedge.angleDeg,
+      direction: wedge.direction,
+      friction: 0.25,
+    };
+    return {
+      kind: 'ramp',
+      entity: ramp,
+      consumedPendingIds: [],
+      message: `${ramp.name} yaratildi`,
+    };
+  }
+
+  if (line.isLine && line.length >= 110 && line.angleFromHorizDeg >= 12 && line.angleFromHorizDeg <= 58) {
+    const leftPt = line.start.x <= line.end.x ? line.start : line.end;
+    const rightPt = line.start.x <= line.end.x ? line.end : line.start;
+    const direction: RampEntity['direction'] = leftPt.y <= rightPt.y ? 'down-right' : 'down-left';
+    const angleDeg = clamp(Math.round(line.angleFromHorizDeg), 10, 60);
+    const length = clamp(line.length, 150, 420);
+    const bottomY = Math.max(leftPt.y, rightPt.y);
+    const num = nextEntityNumber(entities, 'ramp');
+
+    const ramp: RampEntity = {
+      id: makeId('ramp'),
+      name: `Qiya tekislik #${num}`,
+      type: 'ramp',
+      x: leftPt.x,
+      y: bottomY,
+      length,
+      angleDeg,
+      direction,
+      friction: 0.25,
+    };
+    return {
+      kind: 'ramp',
+      entity: ramp,
+      consumedPendingIds: [],
+      message: `${ramp.name} yaratildi`,
+    };
+  }
+
+  // 6. Small box/rectangle near an existing RampEntity -> snap block onto incline
   const boxOrBoat = analyzeBoxOrBoat(newStroke.points);
   const circle = analyzeCircle(newStroke.points);
-  const waterZones = entities.filter((e): e is WaterZone => e.type === 'water');
+  const ramps = entities.filter((e): e is RampEntity => e.type === 'ramp');
 
+  if (boxOrBoat.isBoxOrBoat && !circle.isCircle && ramps.length > 0) {
+    for (let ri = ramps.length - 1; ri >= 0; ri--) {
+      const ramp = ramps[ri];
+      const proj = projectPointOntoRamp(ramp, boxOrBoat.bbox.cx, boxOrBoat.bbox.cy);
+      if (proj.withinSpan && Math.abs(proj.signedNormalDist) <= 95) {
+        const bw = clamp(boxOrBoat.bbox.width, 34, 72);
+        const bh = clamp(boxOrBoat.bbox.height, 24, 52);
+        const pose = getBlockPoseOnRamp(ramp, proj.distanceAlong, bw, bh);
+        const num = nextEntityNumber(entities, 'ramp-block');
+
+        const block: RampBlockEntity = {
+          id: makeId('ramp-block'),
+          name: `Yuk #${num}`,
+          type: 'ramp-block',
+          rampId: ramp.id,
+          initialDistanceAlongRamp: pose.distanceFromTop,
+          width: bw,
+          height: bh,
+          initialX: pose.x,
+          initialY: pose.y,
+          initialAngle: pose.angle,
+          x: pose.x,
+          y: pose.y,
+          angle: pose.angle,
+          vx: 0,
+          vy: 0,
+          mass: defaultParams.mass,
+          fg: 0,
+          normalForce: 0,
+          frictionForce: 0,
+          frictionDirX: 0,
+          frictionDirY: 0,
+          normalDirX: 0,
+          normalDirY: -1,
+          onRamp: true,
+        };
+
+        return {
+          kind: 'ramp-block',
+          entity: block,
+          consumedPendingIds: [],
+          message: 'Qiya tekislikda yuk yaratildi',
+        };
+      }
+    }
+  }
+
+  // 7. Boat hull / box placed over or near an existing water zone
+  const waterZones = entities.filter((e): e is WaterZone => e.type === 'water');
   if (boxOrBoat.isBoxOrBoat && !circle.isCircle) {
     const overWater = waterZones.find((water) => {
       const inHorizontalRange =
@@ -268,7 +503,14 @@ export function recognizeSmartStroke(
     }
   }
 
-  // 4. Keep partial vehicle components (circle or standalone box) pending.
+  // 8. Keep partial pendulum or vehicle components pending
+  if (line.isLine && line.angleFromVertDeg <= 32) {
+    return {
+      kind: 'pending',
+      hint: 'Mayatnik uchun chiziq ostiga aylana chizing',
+    };
+  }
+
   if (circle.isCircle || (boxOrBoat.isBoxOrBoat && boxOrBoat.bbox.width >= 52)) {
     const classified = allCandidates.map((s) => ({
       circle: analyzeCircle(s.points).isCircle,
@@ -296,6 +538,6 @@ export function recognizeSmartStroke(
 
   return {
     kind: 'freehand',
-    hint: 'Shakl tanilmadi: to‘lqin, suv ustida qayiq yoki 2 g‘ildirakli aravacha chizing',
+    hint: 'Shakl tanilmadi: to‘lqin, qayiq, aravacha, qiya tekislik yoki mayatnik chizing',
   };
 }

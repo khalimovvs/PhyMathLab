@@ -1,9 +1,13 @@
 import Matter from 'matter-js';
 import type {
   FloatingEntity,
+  PendulumEntity,
+  RampBlockEntity,
+  RampEntity,
   VehicleEntity,
   WaterZone,
 } from '../types/whiteboard';
+import { getRampGeometry, PENDULUM_PX_PER_M } from './rampGeometry';
 
 const { Bodies, Body, Composite, Constraint } = Matter;
 
@@ -220,4 +224,91 @@ export function buildRoadSegments(
   }
 
   return segments;
+}
+
+/** Creates the static triangle wedge and horizontal runout floor for an inclined plane. */
+export function createRampMatterBodies(ramp: RampEntity): {
+  wedge: Matter.Body;
+  floor: Matter.Body;
+} {
+  const geom = getRampGeometry(ramp);
+  const verts =
+    ramp.direction === 'down-right'
+      ? [geom.top, geom.bottom, geom.rightAngle]
+      : [geom.top, geom.rightAngle, geom.bottom];
+
+  const cx = (verts[0].x + verts[1].x + verts[2].x) / 3;
+  const cy = (verts[0].y + verts[1].y + verts[2].y) / 3;
+
+  const wedge = Bodies.fromVertices(cx, cy, [verts], {
+    isStatic: true,
+    friction: 0,
+    frictionStatic: 0,
+    restitution: 0.02,
+    label: ramp.id,
+  });
+
+  // Runout floor extending beyond the bottom of the ramp
+  const floorWidth = geom.base + 360;
+  const floorX =
+    ramp.direction === 'down-right'
+      ? ramp.x + floorWidth / 2 - 40
+      : ramp.x + geom.base - floorWidth / 2 + 40;
+  const floor = Bodies.rectangle(floorX, ramp.y + 6, floorWidth, 12, {
+    isStatic: true,
+    friction: 0,
+    frictionStatic: 0,
+    restitution: 0.02,
+    label: `${ramp.id}-floor`,
+  });
+
+  return { wedge, floor };
+}
+
+/** Creates a dynamic sliding block on an inclined plane. */
+export function createRampBlockMatterBody(block: RampBlockEntity): Matter.Body {
+  const body = Bodies.rectangle(block.x, block.y, block.width, block.height, {
+    friction: 0,
+    frictionStatic: 0,
+    frictionAir: 0.002,
+    restitution: 0.02,
+    label: block.id,
+  });
+  Body.setAngle(body, block.angle);
+  setBodyMassSafely(body, block.mass);
+  return body;
+}
+
+export interface PendulumPhysicsBundle {
+  composite: Matter.Composite;
+  bob: Matter.Body;
+  constraint: Matter.Constraint;
+}
+
+/** Creates a fixed pivot constraint and swinging bob for a simple pendulum. */
+export function createPendulumMatterComposite(
+  pendulum: PendulumEntity
+): PendulumPhysicsBundle {
+  const bob = Bodies.circle(pendulum.bobX, pendulum.bobY, pendulum.bobRadius, {
+    frictionAir: 0.0012,
+    friction: 0.1,
+    restitution: 0.2,
+    label: `${pendulum.id}-bob`,
+  });
+  setBodyMassSafely(bob, pendulum.mass);
+
+  const constraint = Constraint.create({
+    pointA: { x: pendulum.pivotX, y: pendulum.pivotY },
+    bodyB: bob,
+    length: pendulum.lengthM * PENDULUM_PX_PER_M,
+    stiffness: 1,
+    damping: 0,
+  });
+
+  const composite = Composite.create({
+    bodies: [bob],
+    constraints: [constraint],
+  });
+
+  return { composite, bob, constraint };
 }

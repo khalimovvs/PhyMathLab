@@ -237,7 +237,25 @@ export function analyzeCircle(points: Point[]): CircleAnalysis {
 
   const variance = radii.reduce((acc, r) => acc + (r - meanR) ** 2, 0) / radii.length;
   const stdDev = Math.sqrt(variance);
-  if (stdDev / meanR > 0.38) return empty;
+  if (stdDev / meanR > 0.34) return empty;
+
+  // Reject sharp-cornered rectangles/squares that touch 3+ bounding-box corners.
+  const corners: Array<[number, number]> = [
+    [bbox.minX, bbox.minY],
+    [bbox.maxX, bbox.minY],
+    [bbox.minX, bbox.maxY],
+    [bbox.maxX, bbox.maxY],
+  ];
+  let cornersTouched = 0;
+  for (const [cxCorner, cyCorner] of corners) {
+    let minD = Infinity;
+    for (const p of points) {
+      const d = Math.hypot(p.x - cxCorner, p.y - cyCorner);
+      if (d < minD) minD = d;
+    }
+    if (minD <= 0.11 * bbox.diag) cornersTouched++;
+  }
+  if (cornersTouched >= 3) return empty;
 
   const start = points[0];
   const end = points[points.length - 1];
@@ -312,4 +330,191 @@ export function analyzeBoxOrBoat(points: Point[]): BoxOrBoatAnalysis {
     shape: isBoatShape ? 'boat' : 'box',
     bbox,
   };
+}
+
+export interface LineAnalysis {
+  isLine: boolean;
+  start: Point;
+  end: Point;
+  length: number;
+  angleFromHorizDeg: number;
+  angleFromVertDeg: number;
+}
+
+/** Recognizes a relatively straight line stroke and its orientation. */
+export function analyzeLine(points: Point[]): LineAnalysis {
+  const start = points[0];
+  const end = points[points.length - 1];
+  if (!start || !end || points.length < 3) {
+    return {
+      isLine: false,
+      start: start ?? { x: 0, y: 0, pressure: 0.5, t: 0 },
+      end: end ?? { x: 0, y: 0, pressure: 0.5, t: 0 },
+      length: 0,
+      angleFromHorizDeg: 0,
+      angleFromVertDeg: 90,
+    };
+  }
+
+  const directLen = Math.hypot(end.x - start.x, end.y - start.y);
+  const totalLen = pathLength(points);
+  const isLine = directLen >= 65 && totalLen / Math.max(1, directLen) <= 1.24;
+  const dx = Math.abs(end.x - start.x);
+  const dy = Math.abs(end.y - start.y);
+  const angleFromHorizDeg = (Math.atan2(dy, Math.max(1e-4, dx)) * 180) / Math.PI;
+
+  return {
+    isLine,
+    start,
+    end,
+    length: directLen,
+    angleFromHorizDeg,
+    angleFromVertDeg: 90 - angleFromHorizDeg,
+  };
+}
+
+export interface TriangleWedgeAnalysis {
+  isWedge: boolean;
+  direction: 'down-right' | 'down-left';
+  angleDeg: number;
+  length: number;
+  x: number;
+  y: number;
+}
+
+/** Recognizes a closed right-triangle wedge representing an inclined plane. */
+export function analyzeTriangleWedge(points: Point[]): TriangleWedgeAnalysis {
+  const bbox = getBoundingBox(points);
+  const empty: TriangleWedgeAnalysis = {
+    isWedge: false,
+    direction: 'down-right',
+    angleDeg: 30,
+    length: 260,
+    x: bbox.minX,
+    y: bbox.maxY,
+  };
+  if (points.length < 8) return empty;
+  if (bbox.width < 90 || bbox.height < 40) return empty;
+
+  const start = points[0];
+  const end = points[points.length - 1];
+  if (Math.hypot(end.x - start.x, end.y - start.y) > 0.48 * bbox.diag) return empty;
+
+  const minCornerDist = (cx: number, cy: number) => {
+    let best = Infinity;
+    for (const p of points) {
+      const d = Math.hypot(p.x - cx, p.y - cy);
+      if (d < best) best = d;
+    }
+    return best;
+  };
+
+  const dTL = minCornerDist(bbox.minX, bbox.minY);
+  const dTR = minCornerDist(bbox.maxX, bbox.minY);
+  const dBL = minCornerDist(bbox.minX, bbox.maxY);
+  const dBR = minCornerDist(bbox.maxX, bbox.maxY);
+
+  if (dBL > 0.26 * bbox.diag || dBR > 0.26 * bbox.diag) return empty;
+
+  const isDownRight = dTL <= 0.26 * bbox.diag && dTR >= 0.34 * bbox.diag;
+  const isDownLeft = dTR <= 0.26 * bbox.diag && dTL >= 0.34 * bbox.diag;
+  if (!isDownRight && !isDownLeft) return empty;
+
+  const angleDeg = Math.max(
+    10,
+    Math.min(60, Math.round((Math.atan2(bbox.height, bbox.width) * 180) / Math.PI))
+  );
+  const length = Math.max(150, Math.min(420, Math.hypot(bbox.width, bbox.height)));
+
+  return {
+    isWedge: true,
+    direction: isDownRight ? 'down-right' : 'down-left',
+    angleDeg,
+    length,
+    x: bbox.minX,
+    y: bbox.maxY,
+  };
+}
+
+export interface SinglePendulumAnalysis {
+  isPendulum: boolean;
+  pivotX: number;
+  pivotY: number;
+  bobX: number;
+  bobY: number;
+  bobRadius: number;
+}
+
+/**
+ * Recognizes a single continuous stroke drawn downward from a pivot and ending
+ * in a small circular bob loop.
+ */
+export function analyzeSingleStrokePendulum(points: Point[]): SinglePendulumAnalysis {
+  const empty: SinglePendulumAnalysis = {
+    isPendulum: false,
+    pivotX: 0,
+    pivotY: 0,
+    bobX: 0,
+    bobY: 0,
+    bobRadius: 16,
+  };
+  if (points.length < 14) return empty;
+
+  const start = points[0];
+  const minSplit = Math.max(3, Math.floor(points.length * 0.2));
+  const maxSplit = Math.floor(points.length * 0.78);
+
+  for (let split = minSplit; split <= maxSplit; split++) {
+    const head = points.slice(0, split + 1);
+    const tail = points.slice(split);
+    if (tail.length < 7) continue;
+
+    const headEnd = head[head.length - 1];
+    const headDirect = Math.hypot(headEnd.x - start.x, headEnd.y - start.y);
+    if (headEnd.y - start.y < 55 || headDirect < 60) continue;
+    if (pathLength(head) / headDirect > 1.28) continue;
+
+    const tailBox = getBoundingBox(tail);
+    const maxDim = Math.max(tailBox.width, tailBox.height);
+    const minDim = Math.min(tailBox.width, tailBox.height);
+    if (minDim < 14 || maxDim > 84 || minDim / maxDim < 0.48) continue;
+
+    const sampled = resamplePoints(tail, 5);
+    const cx = sampled.reduce((s, p) => s + p.x, 0) / sampled.length;
+    const cy = sampled.reduce((s, p) => s + p.y, 0) / sampled.length;
+    const radii = sampled.map((p) => Math.hypot(p.x - cx, p.y - cy));
+    const meanR = radii.reduce((s, r) => s + r, 0) / radii.length;
+    if (meanR < 6) continue;
+
+    const variance = radii.reduce((s, r) => s + (r - meanR) ** 2, 0) / radii.length;
+    if (Math.sqrt(variance) / meanR > 0.42) continue;
+
+    let totalAngle = 0;
+    for (let i = 1; i < sampled.length; i++) {
+      const a1 = Math.atan2(sampled[i - 1].y - cy, sampled[i - 1].x - cx);
+      const a2 = Math.atan2(sampled[i].y - cy, sampled[i].x - cx);
+      let diff = a2 - a1;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      totalAngle += diff;
+    }
+
+    const tailClose = Math.hypot(
+      tail[tail.length - 1].x - tail[0].x,
+      tail[tail.length - 1].y - tail[0].y
+    );
+    if (Math.abs(totalAngle) < 3.4 && tailClose > 0.65 * maxDim) continue;
+    if (Math.hypot(cx - headEnd.x, cy - headEnd.y) > Math.max(40, meanR * 2.2)) continue;
+
+    return {
+      isPendulum: true,
+      pivotX: start.x,
+      pivotY: start.y,
+      bobX: cx,
+      bobY: cy,
+      bobRadius: Math.max(12, Math.min(26, meanR)),
+    };
+  }
+
+  return empty;
 }

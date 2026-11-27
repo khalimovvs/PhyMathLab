@@ -1,7 +1,10 @@
 import Matter from 'matter-js';
 import type {
   FloatingEntity,
+  PendulumEntity,
   PhysicsEntity,
+  RampBlockEntity,
+  RampEntity,
   SimulationParams,
   VehicleEntity,
   WaterZone,
@@ -9,16 +12,26 @@ import type {
 import {
   buildRoadSegments,
   createFloatingMatterBody,
+  createPendulumMatterComposite,
+  createRampBlockMatterBody,
+  createRampMatterBodies,
   createVehicleMatterComposite,
   getWaveSurfaceY,
   setBodyMassSafely,
+  type PendulumPhysicsBundle,
   type VehiclePhysicsBundle,
 } from './entityFactory';
+import {
+  getRampGeometry,
+  PENDULUM_PX_PER_M,
+  projectPointOntoRamp,
+} from './rampGeometry';
 
 const { Bodies, Body, Engine, World } = Matter;
 
 const REFERENCE_FLOAT_MASS = 2.5;
 const G_DISPLAY = 9.81;
+const PX_STEP_TO_MS = 60 / PENDULUM_PX_PER_M;
 
 interface BuoyancyResult {
   fg: number;
@@ -27,11 +40,14 @@ interface BuoyancyResult {
   buoyancyCenterX: number;
 }
 
-/** Manages the Matter.js physics engine, buoyancy, and wheeled vehicle motors. */
+/** Manages the Matter.js physics engine across water, vehicles, ramps, and pendulums. */
 export class PhysicsWorld {
   private engine: Matter.Engine;
   private floatingMap = new Map<string, Matter.Body>();
   private vehicleMap = new Map<string, VehiclePhysicsBundle>();
+  private rampMap = new Map<string, { wedge: Matter.Body; floor: Matter.Body }>();
+  private rampBlockMap = new Map<string, Matter.Body>();
+  private pendulumMap = new Map<string, PendulumPhysicsBundle>();
   private worldMinX = 0;
   private worldMaxX = 1280;
 
@@ -51,6 +67,9 @@ export class PhysicsWorld {
     World.clear(this.engine.world, false);
     this.floatingMap.clear();
     this.vehicleMap.clear();
+    this.rampMap.clear();
+    this.rampBlockMap.clear();
+    this.pendulumMap.clear();
 
     let minX = 0;
     let maxX = Math.max(300, canvasWidth);
@@ -63,6 +82,18 @@ export class PhysicsWorld {
         maxX = Math.max(maxX, ent.x + ent.width + 160);
         minY = Math.min(minY, ent.y - 240);
         maxY = Math.max(maxY, ent.y + ent.height);
+      } else if (ent.type === 'ramp') {
+        const geom = getRampGeometry(ent);
+        minX = Math.min(minX, ent.x - 240);
+        maxX = Math.max(maxX, ent.x + geom.base + 280);
+        minY = Math.min(minY, ent.y - geom.height - 160);
+        maxY = Math.max(maxY, ent.y + 160);
+      } else if (ent.type === 'pendulum') {
+        const span = ent.lengthM * PENDULUM_PX_PER_M + ent.bobRadius + 120;
+        minX = Math.min(minX, ent.pivotX - span);
+        maxX = Math.max(maxX, ent.pivotX + span);
+        minY = Math.min(minY, ent.pivotY - 80);
+        maxY = Math.max(maxY, ent.pivotY + span);
       } else {
         minX = Math.min(minX, ent.x - ent.width - 160);
         maxX = Math.max(maxX, ent.x + ent.width + 160);
@@ -77,7 +108,6 @@ export class PhysicsWorld {
     const spanH = maxY - minY;
     const wallThickness = 60;
 
-    // Invisible containment walls spanning viewport + any panned/dragged entities.
     const walls = [
       Bodies.rectangle(minX + spanW / 2, maxY + wallThickness / 2, spanW + 200, wallThickness, {
         isStatic: true,
@@ -118,15 +148,39 @@ export class PhysicsWorld {
             World.add(this.engine.world, segments);
           }
         }
+      } else if (entity.type === 'ramp') {
+        const pair = createRampMatterBodies(entity);
+        this.rampMap.set(entity.id, pair);
+        World.add(this.engine.world, [pair.wedge, pair.floor]);
+      } else if (entity.type === 'ramp-block') {
+        const body = createRampBlockMatterBody(entity);
+        this.rampBlockMap.set(entity.id, body);
+        World.add(this.engine.world, body);
+      } else if (entity.type === 'pendulum') {
+        const bundle = createPendulumMatterComposite(entity);
+        this.pendulumMap.set(entity.id, bundle);
+        World.add(this.engine.world, bundle.composite);
       }
     }
   }
 
   /** Updates mass on a single entity's Matter.js bodies cleanly. */
-  updateEntityMass(entity: FloatingEntity | VehicleEntity): void {
+  updateEntityMass(
+    entity: FloatingEntity | VehicleEntity | RampBlockEntity | PendulumEntity
+  ): void {
     if (entity.type === 'boat') {
       const body = this.floatingMap.get(entity.id);
       if (body) setBodyMassSafely(body, entity.mass);
+      return;
+    }
+    if (entity.type === 'ramp-block') {
+      const body = this.rampBlockMap.get(entity.id);
+      if (body) setBodyMassSafely(body, entity.mass);
+      return;
+    }
+    if (entity.type === 'pendulum') {
+      const bundle = this.pendulumMap.get(entity.id);
+      if (bundle) setBodyMassSafely(bundle.bob, entity.mass);
       return;
     }
     const bundle = this.vehicleMap.get(entity.id);
@@ -139,7 +193,12 @@ export class PhysicsWorld {
   /** Syncs masses of all entities to active Matter.js bodies. */
   updateAllMasses(entities: PhysicsEntity[]): void {
     for (const entity of entities) {
-      if (entity.type === 'boat' || entity.type === 'vehicle') {
+      if (
+        entity.type === 'boat' ||
+        entity.type === 'vehicle' ||
+        entity.type === 'ramp-block' ||
+        entity.type === 'pendulum'
+      ) {
         this.updateEntityMass(entity);
       }
     }
@@ -153,6 +212,25 @@ export class PhysicsWorld {
       Body.translate(body, { x: dx, y: dy });
       Body.setVelocity(body, { x: 0, y: 0 });
       Body.setAngularVelocity(body, 0);
+      return;
+    }
+    if (entity.type === 'ramp-block') {
+      const body = this.rampBlockMap.get(entity.id);
+      if (!body) return;
+      Body.setPosition(body, { x: entity.x, y: entity.y });
+      Body.setAngle(body, entity.angle);
+      Body.setVelocity(body, { x: 0, y: 0 });
+      Body.setAngularVelocity(body, 0);
+      return;
+    }
+    if (entity.type === 'pendulum') {
+      const bundle = this.pendulumMap.get(entity.id);
+      if (!bundle) return;
+      bundle.constraint.pointA.x = entity.pivotX;
+      bundle.constraint.pointA.y = entity.pivotY;
+      Body.setPosition(bundle.bob, { x: entity.bobX, y: entity.bobY });
+      Body.setVelocity(bundle.bob, { x: 0, y: 0 });
+      Body.setAngularVelocity(bundle.bob, 0);
       return;
     }
     if (entity.type === 'vehicle') {
@@ -169,6 +247,7 @@ export class PhysicsWorld {
   /** Advances the simulation by one fixed step (16.67 ms) and syncs entity state. */
   step(entities: PhysicsEntity[], params: SimulationParams, simTimeSec: number): void {
     const waterZones = entities.filter((e): e is WaterZone => e.type === 'water');
+    const ramps = entities.filter((e): e is RampEntity => e.type === 'ramp');
     const gScale = this.engine.gravity.y * this.engine.gravity.scale;
 
     for (const entity of entities) {
@@ -209,6 +288,10 @@ export class PhysicsWorld {
         );
         entity.fg = entity.mass * G_DISPLAY;
         entity.fa = buoy.fa;
+      } else if (entity.type === 'ramp-block') {
+        const body = this.rampBlockMap.get(entity.id);
+        if (!body) continue;
+        this.applyRampFriction(entity, body, ramps, gScale);
       }
     }
 
@@ -237,7 +320,130 @@ export class PhysicsWorld {
         entity.wheels[1].x = bundle.rightWheel.position.x;
         entity.wheels[1].y = bundle.rightWheel.position.y;
         entity.wheels[1].angle = bundle.rightWheel.angle;
+      } else if (entity.type === 'ramp-block') {
+        const body = this.rampBlockMap.get(entity.id);
+        if (!body) continue;
+        entity.x = body.position.x;
+        entity.y = body.position.y;
+        entity.angle = body.angle;
+        entity.vx = body.velocity.x * PX_STEP_TO_MS;
+        entity.vy = body.velocity.y * PX_STEP_TO_MS;
+      } else if (entity.type === 'pendulum') {
+        const bundle = this.pendulumMap.get(entity.id);
+        if (!bundle) continue;
+        const bob = bundle.bob;
+        const dx = bob.position.x - entity.pivotX;
+        const dy = bob.position.y - entity.pivotY;
+        const dist = Math.max(1, Math.hypot(dx, dy));
+
+        entity.bobX = bob.position.x;
+        entity.bobY = bob.position.y;
+        entity.angleRad = Math.atan2(dx, dy);
+        entity.vx = bob.velocity.x * PX_STEP_TO_MS;
+        entity.vy = bob.velocity.y * PX_STEP_TO_MS;
+
+        const speedMs = Math.hypot(entity.vx, entity.vy);
+        entity.fg = entity.mass * G_DISPLAY;
+        entity.tension = Math.max(
+          0,
+          entity.fg * Math.cos(entity.angleRad) +
+            (entity.mass * speedMs * speedMs) / Math.max(0.3, entity.lengthM)
+        );
+        entity.tensionDirX = -dx / dist;
+        entity.tensionDirY = -dy / dist;
       }
+    }
+  }
+
+  private applyRampFriction(
+    block: RampBlockEntity,
+    body: Matter.Body,
+    ramps: RampEntity[],
+    gScale: number
+  ): void {
+    const ramp = ramps.find((r) => r.id === block.rampId) ?? ramps[0];
+    block.fg = block.mass * G_DISPLAY;
+
+    if (!ramp) {
+      block.onRamp = false;
+      block.normalForce = 0;
+      block.frictionForce = 0;
+      return;
+    }
+
+    const geom = getRampGeometry(ramp);
+    const proj = projectPointOntoRamp(ramp, body.position.x, body.position.y);
+    const onRamp =
+      proj.withinSpan &&
+      proj.signedNormalDist >= -6 &&
+      proj.signedNormalDist <= block.height * 0.85 + 14;
+
+    block.onRamp = onRamp;
+    const mu = ramp.friction;
+
+    if (onRamp) {
+      const alpha = geom.angleRad;
+      const normalN = block.fg * Math.cos(alpha);
+      block.normalForce = normalN;
+      block.normalDirX = geom.nx;
+      block.normalDirY = geom.ny;
+
+      const vTan = body.velocity.x * geom.tx + body.velocity.y * geom.ty;
+      const fParallel = block.fg * Math.sin(alpha);
+      const fMaxStatic = mu * normalN;
+
+      if (Math.abs(vTan) < 0.08 && fParallel <= fMaxStatic) {
+        // Static equilibrium on the incline
+        block.frictionForce = fParallel;
+        block.frictionDirX = -geom.tx;
+        block.frictionDirY = -geom.ty;
+
+        Body.setVelocity(body, { x: 0, y: 0 });
+        Body.setAngularVelocity(body, 0);
+        // Cancel gravitational acceleration vector so static friction holds cleanly
+        Body.applyForce(body, body.position, {
+          x: 0,
+          y: -body.mass * gScale,
+        });
+      } else {
+        // Kinetic friction opposing down-slope / up-slope motion
+        const motionSign = Math.abs(vTan) > 0.04 ? Math.sign(vTan) : 1;
+        block.frictionForce = fMaxStatic;
+        block.frictionDirX = -motionSign * geom.tx;
+        block.frictionDirY = -motionSign * geom.ty;
+
+        const fMatter = body.mass * gScale * mu * Math.cos(alpha);
+        Body.applyForce(body, body.position, {
+          x: fMatter * block.frictionDirX,
+          y: fMatter * block.frictionDirY,
+        });
+        Body.setAngularVelocity(body, body.angularVelocity * 0.65);
+      }
+      return;
+    }
+
+    // Sliding along horizontal runout floor at y = ramp.y
+    const nearFloor = Math.abs(body.position.y + block.height / 2 - ramp.y) <= 10;
+    if (nearFloor) {
+      block.normalForce = block.fg;
+      block.normalDirX = 0;
+      block.normalDirY = -1;
+
+      if (Math.abs(body.velocity.x) > 0.04) {
+        const sign = Math.sign(body.velocity.x);
+        block.frictionForce = mu * block.fg;
+        block.frictionDirX = -sign;
+        block.frictionDirY = 0;
+
+        const fMatter = body.mass * gScale * mu;
+        Body.applyForce(body, body.position, { x: -sign * fMatter, y: 0 });
+      } else {
+        Body.setVelocity(body, { x: 0, y: body.velocity.y });
+        block.frictionForce = 0;
+      }
+    } else {
+      block.normalForce = 0;
+      block.frictionForce = 0;
     }
   }
 
