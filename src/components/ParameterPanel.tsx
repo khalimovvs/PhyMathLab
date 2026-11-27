@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { Car, SlidersHorizontal, Trash2, Waves, X } from 'lucide-react';
 import type {
   PhysicsEntity,
@@ -7,6 +6,9 @@ import type {
 } from '../types/whiteboard';
 
 interface ParameterPanelProps {
+  isOpen: boolean;
+  onOpen: () => void;
+  onClose: () => void;
   params: SimulationParams;
   selectedEntity: PhysicsEntity | null;
   onChangeWaveHeight: (waveHeight: number) => void;
@@ -28,6 +30,9 @@ function getEntityTypeLabel(entity: PhysicsEntity): string {
 }
 
 export function ParameterPanel({
+  isOpen,
+  onOpen,
+  onClose,
   params,
   selectedEntity,
   onChangeWaveHeight,
@@ -41,21 +46,6 @@ export function ParameterPanel({
   onSpawnVehicle,
   isPlaying,
 }: ParameterPanelProps) {
-  const [collapsed, setCollapsed] = useState(false);
-
-  if (collapsed) {
-    return (
-      <button
-        type="button"
-        onClick={() => setCollapsed(false)}
-        className="fixed top-20 right-4 z-20 inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white/95 px-3 py-2 text-xs font-semibold text-slate-700 shadow-md backdrop-blur-md hover:bg-slate-50"
-      >
-        <SlidersHorizontal className="h-4 w-4 text-indigo-600" />
-        <span>Parametrlar</span>
-      </button>
-    );
-  }
-
   const isRigidSelected =
     selectedEntity !== null &&
     (selectedEntity.type === 'boat' || selectedEntity.type === 'vehicle');
@@ -94,11 +84,8 @@ export function ParameterPanel({
     },
   ];
 
-  return (
-    <aside
-      aria-label="Fizik parametrlar paneli"
-      className="fixed top-20 right-3 z-20 max-h-[calc(100vh-11rem)] w-68 overflow-y-auto rounded-2xl border border-slate-200/90 bg-white/94 p-4 shadow-lg shadow-slate-900/5 backdrop-blur-md sm:right-4"
-    >
+  const panelBody = (
+    <>
       <div className="mb-3 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <SlidersHorizontal className="h-4 w-4 text-indigo-600" />
@@ -108,11 +95,12 @@ export function ParameterPanel({
         </div>
         <button
           type="button"
-          onClick={() => setCollapsed(true)}
+          onClick={onClose}
           className="cursor-pointer rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-          title="Panelni yig‘ish"
+          title="Panelni yopish"
+          aria-label="Panelni yopish"
         >
-          <X className="h-3.5 w-3.5" />
+          <X className="h-4 w-4" />
         </button>
       </div>
 
@@ -275,7 +263,7 @@ export function ParameterPanel({
         <p className="mb-2 text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
           Tezkor namunalar
         </p>
-        <div className="space-y-1.5">
+        <div className="grid grid-cols-1 gap-1.5">
           <button
             type="button"
             onClick={(e) => {
@@ -301,6 +289,49 @@ export function ParameterPanel({
           </button>
         </div>
       </div>
-    </aside>
+    </>
+  );
+
+  return (
+    <>
+      {/* Desktop (>= 768px): floating right-side card or compact expand chip */}
+      <div className="hidden md:block">
+        {!isOpen ? (
+          <button
+            type="button"
+            onClick={onOpen}
+            className="fixed top-20 right-4 z-20 inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white/95 px-3 py-2 text-xs font-semibold text-slate-700 shadow-md backdrop-blur-md hover:bg-slate-50"
+          >
+            <SlidersHorizontal className="h-4 w-4 text-indigo-600" />
+            <span>Parametrlar</span>
+          </button>
+        ) : (
+          <aside
+            aria-label="Fizik parametrlar paneli"
+            className="fixed top-20 right-4 z-20 max-h-[calc(100vh-11rem)] w-68 overflow-y-auto rounded-2xl border border-slate-200/90 bg-white/95 p-4 text-slate-900 shadow-lg shadow-slate-900/5 backdrop-blur-md"
+          >
+            {panelBody}
+          </aside>
+        )}
+      </div>
+
+      {/* Mobile (< 768px): clean bottom sheet drawer */}
+      {isOpen && (
+        <div className="md:hidden">
+          <div
+            onClick={onClose}
+            aria-hidden="true"
+            className="fixed inset-0 z-30 bg-slate-900/25 backdrop-blur-[1px]"
+          />
+          <aside
+            aria-label="Fizik parametrlar paneli"
+            className="fixed inset-x-0 bottom-0 z-40 max-h-[75vh] overflow-y-auto rounded-t-3xl border-t border-slate-200 bg-white px-4 pt-2.5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] text-slate-900 shadow-2xl"
+          >
+            <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-slate-300" />
+            {panelBody}
+          </aside>
+        </div>
+      )}
+    </>
   );
 }

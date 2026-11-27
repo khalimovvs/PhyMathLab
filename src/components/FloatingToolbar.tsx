@@ -5,9 +5,9 @@ import {
   Pen,
   Play,
   RotateCcw,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
-  Undo2,
 } from 'lucide-react';
 import type { PenSettings, PenThickness, ToolType } from '../types/whiteboard';
 
@@ -30,8 +30,6 @@ interface FloatingToolbarProps {
   onSelectTool: (tool: ToolType) => void;
   penSettings: PenSettings;
   onChangePenSettings: (next: PenSettings) => void;
-  onUndo: () => void;
-  canUndo: boolean;
   onClear: () => void;
   isPlaying: boolean;
   onTogglePlay: () => void;
@@ -39,6 +37,8 @@ interface FloatingToolbarProps {
   onResetSimulation: () => void;
   hasSelectedEntity: boolean;
   onDeleteSelected: () => void;
+  isPanelOpen: boolean;
+  onTogglePanel: () => void;
 }
 
 export function FloatingToolbar({
@@ -46,8 +46,6 @@ export function FloatingToolbar({
   onSelectTool,
   penSettings,
   onChangePenSettings,
-  onUndo,
-  canUndo,
   onClear,
   isPlaying,
   onTogglePlay,
@@ -55,26 +53,28 @@ export function FloatingToolbar({
   onResetSimulation,
   hasSelectedEntity,
   onDeleteSelected,
+  isPanelOpen,
+  onTogglePanel,
 }: FloatingToolbarProps) {
   const toolButtonClass = (active: boolean) =>
-    `inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition-colors select-none cursor-pointer min-h-10 ${
+    `inline-flex items-center justify-center gap-1.5 rounded-xl min-h-9 min-w-9 px-2 py-1.5 sm:min-h-10 sm:px-3 sm:py-2 text-xs font-medium transition-colors select-none cursor-pointer ${
       active
         ? 'bg-slate-900 text-white shadow-xs'
         : 'text-slate-700 hover:bg-slate-100 active:bg-slate-200'
     }`;
 
   const smartButtonClass = (active: boolean) =>
-    `inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition-colors select-none cursor-pointer min-h-10 ${
+    `inline-flex items-center justify-center gap-1.5 rounded-xl min-h-9 min-w-9 px-2 py-1.5 sm:min-h-10 sm:px-3 sm:py-2 text-xs font-medium transition-colors select-none cursor-pointer ${
       active
         ? 'bg-indigo-600 text-white shadow-xs'
         : 'text-indigo-700 hover:bg-indigo-50 active:bg-indigo-100'
     }`;
 
   return (
-    <header className="pointer-events-none fixed inset-x-0 top-3 z-20 flex flex-col items-center gap-2 px-3">
+    <header className="pointer-events-none fixed inset-x-0 top-[calc(0.625rem+env(safe-area-inset-top))] z-20 flex flex-col items-center gap-2 px-2 sm:top-3 sm:px-3">
       <nav
         aria-label="Asosiy boshqaruv paneli"
-        className="pointer-events-auto flex flex-wrap items-center justify-center gap-1 rounded-2xl border border-slate-200/90 bg-white/94 p-1.5 shadow-lg shadow-slate-900/5 backdrop-blur-md"
+        className="pointer-events-auto flex max-w-full items-center justify-center gap-0.5 rounded-2xl border border-slate-200/90 bg-white/95 p-1 text-slate-900 shadow-lg shadow-slate-900/5 backdrop-blur-md sm:gap-1 sm:p-1.5"
       >
         <button
           type="button"
@@ -84,6 +84,7 @@ export function FloatingToolbar({
           }}
           className={toolButtonClass(tool === 'select')}
           title="Jismni tanlash va ko‘chirish"
+          aria-label="Tanlash"
         >
           <MousePointer2 className="h-4 w-4 shrink-0" />
           <span className="hidden sm:inline">Tanlash</span>
@@ -97,6 +98,7 @@ export function FloatingToolbar({
           }}
           className={toolButtonClass(tool === 'pen')}
           title="Oddiy qalam"
+          aria-label="Qalam"
         >
           <Pen className="h-4 w-4 shrink-0" />
           <span className="hidden sm:inline">Qalam</span>
@@ -110,6 +112,7 @@ export function FloatingToolbar({
           }}
           className={smartButtonClass(tool === 'smart')}
           title="Aqlli fizika qalami (shakllarni taniydi)"
+          aria-label="Aqlli fizika"
         >
           <Sparkles className="h-4 w-4 shrink-0" />
           <span className="hidden sm:inline">Aqlli fizika</span>
@@ -123,26 +126,13 @@ export function FloatingToolbar({
           }}
           className={toolButtonClass(tool === 'eraser')}
           title="O‘chirg‘ich"
+          aria-label="O‘chirg‘ich"
         >
           <Eraser className="h-4 w-4 shrink-0" />
           <span className="hidden sm:inline">O‘chirg‘ich</span>
         </button>
 
-        <div className="mx-1 h-6 w-px bg-slate-200" />
-
-        <button
-          type="button"
-          onClick={(e) => {
-            e.currentTarget.blur();
-            onUndo();
-          }}
-          disabled={!canUndo}
-          className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-700 transition-colors select-none hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
-          title="Ortga qaytarish (Ctrl+Z)"
-        >
-          <Undo2 className="h-4 w-4 shrink-0" />
-          <span className="hidden md:inline">Ortga</span>
-        </button>
+        <div className="mx-0.5 h-5 w-px bg-slate-200 sm:mx-1 sm:h-6" />
 
         <button
           type="button"
@@ -150,14 +140,15 @@ export function FloatingToolbar({
             e.currentTarget.blur();
             onClear();
           }}
-          className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-medium text-rose-600 transition-colors select-none hover:bg-rose-50"
+          className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-xs font-medium text-rose-600 transition-colors select-none hover:bg-rose-50 sm:min-h-10 sm:px-2.5 sm:py-2"
           title="Doskani tozalash"
+          aria-label="Tozalash"
         >
           <Trash2 className="h-4 w-4 shrink-0" />
           <span className="hidden md:inline">Tozalash</span>
         </button>
 
-        <div className="mx-1 h-6 w-px bg-slate-200" />
+        <div className="mx-0.5 h-5 w-px bg-slate-200 sm:mx-1 sm:h-6" />
 
         <button
           type="button"
@@ -165,22 +156,23 @@ export function FloatingToolbar({
             e.currentTarget.blur();
             onTogglePlay();
           }}
-          className={`inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold shadow-xs transition-colors select-none ${
+          className={`inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold shadow-xs transition-colors select-none sm:min-h-10 sm:px-3.5 sm:py-2 ${
             isPlaying
               ? 'bg-amber-500 text-white hover:bg-amber-600'
               : 'bg-emerald-600 text-white hover:bg-emerald-700'
           }`}
           title="Simulyatsiyani boshlash / to‘xtatish (Space)"
+          aria-label={isPlaying ? 'To‘xtatish' : 'Boshlash'}
         >
           {isPlaying ? (
             <>
               <Pause className="h-4 w-4 shrink-0" />
-              <span>To‘xtatish</span>
+              <span className="hidden min-[460px]:inline">To‘xtatish</span>
             </>
           ) : (
             <>
               <Play className="h-4 w-4 shrink-0" />
-              <span>Boshlash</span>
+              <span className="hidden min-[460px]:inline">Boshlash</span>
             </>
           )}
         </button>
@@ -192,18 +184,41 @@ export function FloatingToolbar({
             onResetSimulation();
           }}
           disabled={!canResetSimulation}
-          className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-700 transition-colors select-none hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+          className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors select-none hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-10 sm:px-2.5 sm:py-2"
           title="Jismlarni boshlang‘ich holatga qaytarish"
+          aria-label="Qayta"
         >
           <RotateCcw className="h-4 w-4 shrink-0" />
           <span className="hidden sm:inline">Qayta</span>
+        </button>
+
+        {/* Mobile Parametrlar toggle inside toolbar to prevent top overlap */}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onTogglePanel();
+          }}
+          className={`relative inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded-xl px-2 py-1.5 text-xs font-medium transition-colors select-none md:hidden ${
+            isPanelOpen
+              ? 'bg-indigo-600 text-white shadow-xs'
+              : 'text-slate-700 hover:bg-slate-100'
+          }`}
+          title="Parametrlar paneli"
+          aria-label="Parametrlar"
+          aria-expanded={isPanelOpen}
+        >
+          <SlidersHorizontal className="h-4 w-4 shrink-0" />
+          {hasSelectedEntity && !isPanelOpen && (
+            <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-indigo-600" />
+          )}
         </button>
       </nav>
 
       {tool === 'pen' && (
         <div
           aria-label="Qalam rangi va qalinligi"
-          className="pointer-events-auto flex items-center gap-2 rounded-2xl border border-slate-200/90 bg-white/95 px-3 py-1.5 shadow-md shadow-slate-900/5 backdrop-blur-md"
+          className="pointer-events-auto flex items-center gap-2 rounded-2xl border border-slate-200/90 bg-white/95 px-3 py-1.5 text-slate-900 shadow-md shadow-slate-900/5 backdrop-blur-md"
         >
           <div className="flex items-center gap-1.5">
             {PEN_COLORS.map((c) => {
@@ -260,7 +275,7 @@ export function FloatingToolbar({
       )}
 
       {tool === 'select' && hasSelectedEntity && (
-        <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-indigo-200 bg-white/95 px-3 py-1 text-[11px] text-slate-600 shadow-sm backdrop-blur-md">
+        <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-indigo-200 bg-white/95 px-3 py-1 text-[11px] text-slate-700 shadow-sm backdrop-blur-md">
           <span>Jismni sudrab joyini o‘zgartiring</span>
           <button
             type="button"

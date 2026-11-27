@@ -15,7 +15,7 @@ export function RecognitionToast({ toast }: RecognitionToastProps) {
         : 'border-slate-200 bg-white/95 text-slate-700';
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-4 z-20 flex justify-center px-4">
+    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-20 flex justify-center px-4 md:bottom-4">
       <div
         role="status"
         aria-live="polite"

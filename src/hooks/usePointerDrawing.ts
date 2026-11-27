@@ -132,6 +132,13 @@ export interface UsePointerDrawingArgs {
   onDragEntity: (entity: PhysicsEntity, dx: number, dy: number) => void;
   onDragEntityEnd: (entity: PhysicsEntity) => void;
   onPanBy: (dxScreen: number, dyScreen: number) => void;
+  onPinchTransform: (
+    midX: number,
+    midY: number,
+    dx: number,
+    dy: number,
+    scaleFactor: number
+  ) => void;
   onSpacePanned: () => void;
   onPushUndoSnapshot: () => void;
   onEntitiesChanged: () => void;
@@ -154,6 +161,7 @@ export function usePointerDrawing({
   onDragEntity,
   onDragEntityEnd,
   onPanBy,
+  onPinchTransform,
   onSpacePanned,
   onPushUndoSnapshot,
   onEntitiesChanged,
@@ -163,6 +171,10 @@ export function usePointerDrawing({
   const eraseSnapshotTakenRef = useRef(false);
   const isPanningDragRef = useRef(false);
   const lastScreenPtRef = useRef<{ x: number; y: number } | null>(null);
+
+  const activeTouchesRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const isPinchingRef = useRef(false);
+  const lastPinchRef = useRef<{ midX: number; midY: number; dist: number } | null>(null);
 
   const draggingEntityRef = useRef<PhysicsEntity | null>(null);
   const dragLastWorldRef = useRef<{ x: number; y: number } | null>(null);
@@ -239,17 +251,45 @@ export function usePointerDrawing({
 
   const handlePointerDown = useCallback(
     (e: ReactPointerEvent<HTMLCanvasElement>) => {
+      const screenPt = getScreenPoint(e);
+      cursorRef.current = screenPt;
+
+      if (e.pointerType === 'touch') {
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        activeTouchesRef.current.set(e.pointerId, { x: screenPt.x, y: screenPt.y });
+
+        if (activeTouchesRef.current.size >= 2) {
+          isPinchingRef.current = true;
+          activePointerIdRef.current = null;
+          activeStrokeRef.current = null;
+          draggingEntityRef.current = null;
+          dragLastWorldRef.current = null;
+          dragSnapshotTakenRef.current = false;
+          dragMovedRef.current = false;
+          isPanningDragRef.current = false;
+          lastScreenPtRef.current = null;
+
+          const [p1, p2] = Array.from(activeTouchesRef.current.values());
+          lastPinchRef.current = {
+            midX: (p1.x + p2.x) / 2,
+            midY: (p1.y + p2.y) / 2,
+            dist: Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
+          };
+          return;
+        }
+      }
+
       const isMiddleMouse = e.button === 1;
       const wantsPan = isSpacePanningRef.current || isMiddleMouse;
       if (!wantsPan && e.button !== 0 && e.pointerType === 'mouse') return;
-      if (activePointerIdRef.current !== null) return;
+      if (isPinchingRef.current || activePointerIdRef.current !== null) return;
 
       e.preventDefault();
-      e.currentTarget.setPointerCapture(e.pointerId);
+      if (!e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }
       activePointerIdRef.current = e.pointerId;
-
-      const screenPt = getScreenPoint(e);
-      cursorRef.current = screenPt;
 
       if (wantsPan) {
         isPanningDragRef.current = true;
@@ -313,6 +353,28 @@ export function usePointerDrawing({
       const screenPt = getScreenPoint(e);
       cursorRef.current = screenPt;
 
+      if (e.pointerType === 'touch' && activeTouchesRef.current.has(e.pointerId)) {
+        activeTouchesRef.current.set(e.pointerId, { x: screenPt.x, y: screenPt.y });
+      }
+
+      if (isPinchingRef.current) {
+        if (activeTouchesRef.current.size >= 2) {
+          const [p1, p2] = Array.from(activeTouchesRef.current.values());
+          const midX = (p1.x + p2.x) / 2;
+          const midY = (p1.y + p2.y) / 2;
+          const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+          const prev = lastPinchRef.current;
+          if (prev) {
+            const dx = midX - prev.midX;
+            const dy = midY - prev.midY;
+            const scaleFactor = Math.max(0.7, Math.min(1.4, dist / prev.dist));
+            onPinchTransform(midX, midY, dx, dy, scaleFactor);
+          }
+          lastPinchRef.current = { midX, midY, dist };
+        }
+        return;
+      }
+
       if (activePointerIdRef.current !== e.pointerId) return;
 
       if (isPanningDragRef.current) {
@@ -372,6 +434,7 @@ export function usePointerDrawing({
       getScreenPoint,
       onDragEntity,
       onPanBy,
+      onPinchTransform,
       onPushUndoSnapshot,
       onSpacePanned,
       toWorldPoint,
@@ -382,10 +445,24 @@ export function usePointerDrawing({
 
   const finishStroke = useCallback(
     (e: ReactPointerEvent<HTMLCanvasElement>) => {
-      if (activePointerIdRef.current !== e.pointerId) return;
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
+
+      if (e.pointerType === 'touch') {
+        activeTouchesRef.current.delete(e.pointerId);
+        if (isPinchingRef.current) {
+          if (activeTouchesRef.current.size < 2) {
+            lastPinchRef.current = null;
+          }
+          if (activeTouchesRef.current.size === 0) {
+            isPinchingRef.current = false;
+          }
+          return;
+        }
+      }
+
+      if (activePointerIdRef.current !== e.pointerId) return;
       activePointerIdRef.current = null;
 
       if (isPanningDragRef.current) {

@@ -1,5 +1,9 @@
 @import "tailwindcss";
 
+:root {
+  color-scheme: light only;
+}
+
 html,
 body,
 #root {
@@ -9,6 +13,13 @@ body,
   padding: 0;
   overflow: hidden;
   background-color: #ffffff;
+  color: #0f172a;
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
+}
+
+input,
+button,
+select {
+  color-scheme: light;
 }

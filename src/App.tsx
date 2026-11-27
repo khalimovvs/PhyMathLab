@@ -119,6 +119,9 @@ export default function App() {
   );
   const [isPlaying, setIsPlaying] = useState(false);
   const [hasSimulated, setHasSimulated] = useState(false);
+  const [isPanelOpen, setIsPanelOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
   const [undoCount, setUndoCount] = useState(0);
   const [redoCount, setRedoCount] = useState(0);
   const [params, setParams] = useState<SimulationParams>(DEFAULT_PARAMS);
@@ -399,6 +402,22 @@ export default function App() {
     [updateViewport]
   );
 
+  const handlePinchTransform = useCallback(
+    (midX: number, midY: number, dx: number, dy: number, scaleFactor: number) => {
+      updateViewport((prev) => {
+        const nextZoom = clamp(Number((prev.zoom * scaleFactor).toFixed(3)), MIN_ZOOM, MAX_ZOOM);
+        const prevMidWorldX = (midX - dx - prev.offsetX) / prev.zoom;
+        const prevMidWorldY = (midY - dy - prev.offsetY) / prev.zoom;
+        return {
+          zoom: nextZoom,
+          offsetX: midX - prevMidWorldX * nextZoom,
+          offsetY: midY - prevMidWorldY * nextZoom,
+        };
+      });
+    },
+    [updateViewport]
+  );
+
   const getViewportCenterWorld = useCallback(() => {
     const { width, height } = canvasSizeRef.current;
     const vp = viewportRef.current;
@@ -455,6 +474,9 @@ export default function App() {
     rebuildPhysics();
     selectEntity(boat.id);
     setEntityRevision((r) => r + 1);
+    if (window.innerWidth < 768) {
+      setIsPanelOpen(false);
+    }
     showToast('To‘lqin va qayiq qo‘shildi', 'success');
   }, [getViewportCenterWorld, pushUndoSnapshot, rebuildPhysics, selectEntity, showToast]);
 
@@ -504,6 +526,9 @@ export default function App() {
     rebuildPhysics();
     selectEntity(vehicle.id);
     setEntityRevision((r) => r + 1);
+    if (window.innerWidth < 768) {
+      setIsPanelOpen(false);
+    }
     showToast(`${vehicle.name} qo‘shildi`, 'success');
   }, [getViewportCenterWorld, pushUndoSnapshot, rebuildPhysics, selectEntity, showToast]);
 
@@ -614,6 +639,7 @@ export default function App() {
     onDragEntity: handleDragEntity,
     onDragEntityEnd: handleDragEntityEnd,
     onPanBy: handlePanBy,
+    onPinchTransform: handlePinchTransform,
     onSpacePanned: () => {
       spaceDidPanRef.current = true;
     },
@@ -665,8 +691,6 @@ export default function App() {
         onSelectTool={setTool}
         penSettings={penSettings}
         onChangePenSettings={setPenSettings}
-        onUndo={handleUndo}
-        canUndo={undoCount > 0}
         onClear={handleClear}
         isPlaying={isPlaying}
         onTogglePlay={handleTogglePlay}
@@ -674,9 +698,14 @@ export default function App() {
         onResetSimulation={handleResetSimulation}
         hasSelectedEntity={selectedEntity !== null}
         onDeleteSelected={handleDeleteSelected}
+        isPanelOpen={isPanelOpen}
+        onTogglePanel={() => setIsPanelOpen((prev) => !prev)}
       />
 
       <ParameterPanel
+        isOpen={isPanelOpen}
+        onOpen={() => setIsPanelOpen(true)}
+        onClose={() => setIsPanelOpen(false)}
         params={params}
         selectedEntity={selectedEntity}
         onChangeWaveHeight={handleChangeWaveHeight}
